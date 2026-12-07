@@ -139,7 +139,7 @@
           "Mod+Shift+Tab".focus-workspace-up = _: {};
 
           # Webapp launcher
-          "Mod+Shift+D".spawn = lib.getExe self'.packages.myWebapps;
+          "Mod+Shift+D".spawn = "/run/current-system/sw/bin/myWebapps";
 
           # Screenshots: region -> disk + clipboard (Print); focused window -> disk + clipboard (Mod+Shift+Print)
           "Print".spawn           = lib.getExe self'.packages.myScreenshot;

@@ -1,0 +1,361 @@
+# mynixos
+
+A reusable NixOS flake for a shared desktop setup across multiple devices. It uses
+`flake-parts` and `import-tree` so feature modules are discovered automatically, while
+hosts are added explicitly under `hosts/`.
+
+The configuration favors a small, shared baseline: common preferences, a shared user,
+impermanence with `/persistent`, Niri, zsh, PipeWire, and optional feature modules for
+browsers, media, chat, gaming, homelab tools, and more.
+
+## Features
+
+- Multi-host flake with shared modules and per-host hardware/disk configuration.
+- Shared preferences for user identity, locale, Git, webapps, storage, and MT5.
+- Impermanence: tmpfs `/`, persistent `/nix` and `/persistent`.
+- Niri desktop with a consistent Gruvbox theme and wallpaper.
+- Guided host creation with `scripts/new-host.sh`.
+- Copyable `hosts/_template/` with placeholders instead of personal values.
+- Optional feature modules that can be enabled per host.
+- No secrets or password hashes stored in tracked files.
+
+## Repository layout
+
+```text
+.
+├── flake.nix                 # Inputs and flake-parts entry point
+├── flake.lock                # Locked input revisions
+├── lib
+│   └── mkHost.nix            # Shared nixosSystem helper and specialArgs
+├── modules
+│   ├── features              # Optional NixOS features
+│   ├── system                # Shared preferences, users, locale, theme, persistence
+│   └── parts.nix             # Flake-parts systems and wrapper-modules import
+├── hosts
+│   ├── default.nix           # Explicit list of host modules
+│   ├── myMachine             # Reference host (review before publishing)
+│   └── _template             # Copyable starter host; not imported by default
+├── scripts
+│   └── new-host.sh           # Interactive host onboarding
+├── .gitignore
+└── README.md
+```
+
+### How modules are discovered
+
+Everything under `modules/` is imported automatically by `import-tree`. Most feature
+files expose a `flake.nixosModules.<name>` output. Shared system files such as
+`theme.nix` and `wallpaper.nix` expose flake-level values instead. `modules/parts.nix`
+sets the supported systems and imports `wrapper-modules`.
+
+Hosts are **not** auto-imported. `hosts/default.nix` explicitly lists each host module,
+and `hosts/_template/` is intentionally left unimported until copied.
+
+`lib/mkHost.nix` builds each `nixosSystem`, passes `self`, `inputs`, `hostName`, and
+`networkHostName` through `specialArgs`, and sets `networking.hostName`.
+
+## Prerequisites
+
+- A NixOS installation ISO or an existing NixOS system.
+- Git.
+- Flakes enabled:
+  ```sh
+  nix --extra-experimental-features 'nix-command flakes' --version
+  ```
+- A target disk with no data you need, or a separate test disk.
+- Optional: [`nh`](https://github.com/nix-community/nh) for friendlier rebuilds.
+- `disko` is provided through the flake; no global install is required.
+
+## Quick start
+
+```sh
+git clone <your-repo-url> mynixos
+cd mynixos
+./scripts/new-host.sh
+```
+
+The script prompts for a host name, network name, non-secret preferences, disk target,
+and state version. It copies `hosts/_template` to `hosts/<name>`, registers the host in
+`hosts/default.nix`, and prints the next commands. It never modifies
+`hosts/myMachine` and never writes passwords, hashes, keys, or other secrets.
+
+Validate the flake:
+
+```sh
+nix flake check
+```
+
+Build the host system without switching:
+
+```sh
+nh os build .#<name>
+# or
+nixos-rebuild build --flake .#<name>
+```
+
+Install or switch only after reviewing the generated hardware and disk configuration.
+
+## Guided setup vs manual host creation
+
+### Guided setup
+
+```sh
+./scripts/new-host.sh
+```
+
+The script:
+
+1. Refuses to overwrite `hosts/myMachine`, `hosts/_template`, or an existing host.
+2. Copies `hosts/_template` to `hosts/<name>`.
+3. Replaces host, network, disk, and state-version placeholders.
+4. Optionally writes non-secret identity/preferences values.
+5. Registers `./<name>` in `hosts/default.nix` if it is missing.
+6. Reminds you to generate `hardware.nix` and prints validation/build commands.
+
+If you leave identity fields at `CHANGEME`, fill them in manually before building.
+
+### Manual host creation
+
+Copy the template:
+
+```sh
+cp -r hosts/_template hosts/<name>
+```
+
+Or copy the reference host if the new device is very similar:
+
+```sh
+cp -r hosts/myMachine hosts/<name>
+```
+
+When copying `hosts/myMachine`, review and remove any host-specific values, usernames,
+hostnames, device paths, and state settings that do not apply to the new device.
+
+Then:
+
+1. Edit `hosts/<name>/default.nix` and set `hostName` and `networkHostName`.
+2. Add `./<name>` to `hosts/default.nix`.
+3. Review `hosts/<name>/disko.nix`.
+4. Generate or copy `hosts/<name>/hardware.nix`.
+5. Set preferences and `system.stateVersion` in `hosts/<name>/configuration.nix`.
+6. Enable optional features in `hosts/<name>/features.nix`.
+7. Build and check.
+
+## Disk setup and installation
+
+The template assumes a UEFI system with:
+
+- a FAT32 EFI partition mounted at `/boot`
+- an optional swap partition
+- a btrfs root containing `persistent` and `nix` subvolumes
+- tmpfs mounted at `/`
+- `/persistent` and `/nix` as the durable filesystems
+
+Review `hosts/<name>/disko.nix` before running anything destructive. Replace
+`/dev/CHANGEME` with the target disk, for example `/dev/nvme0n1` or `/dev/sda`.
+
+From a NixOS live environment:
+
+```sh
+git clone <your-repo-url> mynixos
+cd mynixos
+
+# Review the disk layout first.
+sudo nix --extra-experimental-features 'nix-command flakes' \
+  run github:nix-community/disko/latest -- \
+  --mode disko ./hosts/<name>/disko.nix
+```
+
+Generate hardware information **without filesystem entries**, because disko owns the
+filesystems:
+
+```sh
+sudo nixos-generate-config --no-filesystems --root /mnt
+cp /mnt/etc/nixos/hardware-configuration.nix hosts/<name>/hardware.nix
+```
+
+Or, before mounting:
+
+```sh
+sudo nixos-generate-config --no-filesystems --show-hardware-config \
+  > hosts/<name>/hardware.nix
+```
+
+Then install:
+
+```sh
+sudo nixos-install --flake .#<name>
+```
+
+Set a root password when prompted, or configure the normal user's password before
+reboot. After first boot, use `passwd <user>` if needed.
+
+## Impermanence and persistence
+
+The reference design uses:
+
+- `/` as tmpfs, cleared on every boot.
+- `/nix` on a dedicated btrfs subvolume.
+- `/persistent` on a dedicated btrfs subvolume.
+- `preservation` plus the local `persistance` module to restore selected paths.
+
+The `persistance` module maps data/cache/system entries into
+`preservation.preserveAt."/persistent"`. Add directories or files there when state must
+survive a reboot. Examples already covered include shell state, SSH host keys, GPG,
+Tailscale state, NetworkManager, Bluetooth, and application caches.
+
+### Password and state setup
+
+The recommended pattern is to keep the password hash outside tracked files and point
+`preferences.user.hashedPasswordFile` at it, for example:
+
+```nix
+preferences.user.hashedPasswordFile = "/persistent/passwd";
+```
+
+Create the file before first boot if you rely on it:
+
+```sh
+mkpasswd -m sha-512 > /tmp/hash
+sudo install -D -m 600 /tmp/hash /mnt/persistent/passwd
+```
+
+If `mkpasswd` is unavailable in the live environment, set a root password during
+`nixos-install`, boot, log in as root, and run `passwd <user>`.
+
+`system.stateVersion` records the release used for the first install. Set it once and
+leave it alone unless you understand the migration implications.
+
+## Customization
+
+Shared options live in `modules/system/preferences.nix`:
+
+| Option | Purpose |
+| --- | --- |
+| `preferences.user.name` | Login user name |
+| `preferences.user.fullName` | Full name for defaults |
+| `preferences.user.email` | Email for defaults |
+| `preferences.user.hashedPasswordFile` | Optional path to a password hash file |
+| `preferences.locale.timeZone` | System time zone |
+| `preferences.locale.defaultLocale` | Default locale |
+| `preferences.locale.extraLocale` | Optional `LC_*` locale |
+| `preferences.git.userName` | Git author name; defaults to user name |
+| `preferences.git.userEmail` | Git author email; defaults to user email |
+| `preferences.git.nhFlakePath` | Flake path used by the `nh` wrapper |
+| `preferences.storage.gamesUuid` | Optional UUID for a secondary games filesystem |
+| `preferences.webapps.homeUrl` | Base URL for relative webapp entries |
+| `preferences.webapps.items` | Webapp launcher entries |
+| `preferences.mt5InstallerPath` | Optional default MT5 installer path |
+
+Enable or disable features per host in `hosts/<name>/features.nix`. The baseline
+includes locale, environment settings, PipeWire, GTK, zsh, Git, Niri, Alacritty,
+Fuzzel, and webapps. Optional modules include capture, browsers, editors, media,
+gaming, MT5, Tailscale, Samba, and SSH.
+
+Theme colors live in `modules/system/theme.nix`; the shared wallpaper is selected in
+`modules/system/wallpaper.nix`.
+
+### Local overrides and secrets
+
+`.gitignore` excludes build outputs, `local/`, `local.nix`, `secrets/`, and common key
+and credential files. However, Nix flakes evaluate the Git tree in pure mode, so an
+untracked local file is **not** available to `nix flake check` or `nh os build`. Keep
+non-secret host values in the tracked host directory. Never put secrets in tracked
+files.
+
+For secrets, prefer an out-of-repo path for password hashes, or integrate a secret
+manager such as `sops-nix` or `agenix`.
+
+## Maintenance
+
+```sh
+# Validate
+nix flake check
+
+# Build, test, or switch
+nh os build .#<name>
+nh os test .#<name>
+nh os switch .#<name>
+nh os boot .#<name>
+
+# Without nh
+nixos-rebuild build --flake .#<name>
+nixos-rebuild switch --flake .#<name>
+nixos-rebuild boot --flake .#<name>
+
+# Update inputs and review the lock diff
+nix flake update
+git diff flake.lock
+
+# Garbage collect old generations when appropriate
+sudo nix-collect-garbage -d
+```
+
+Use `nh os boot` or `nixos-rebuild boot` for a safer change that takes effect on the
+next reboot. Keep at least one known-good generation available.
+
+## Troubleshooting
+
+- **Evaluation error or missing module:** run `nix flake check --show-trace` and verify
+  the host is imported in `hosts/default.nix`.
+- **Host not found:** confirm `hostName` in `hosts/<name>/default.nix`; the
+  flake output name follows it.
+- **`/dev/CHANGEME` still present:** update `hosts/<name>/disko.nix` before running
+  disko or installing.
+- **Filesystem conflict:** regenerate `hardware.nix` with `--no-filesystems`; disko owns
+  `/`, `/boot`, `/nix`, and `/persistent`.
+- **No login after reboot:** configure `preferences.user.hashedPasswordFile` or set a
+  password after boot. Check the file exists under `/persistent`.
+- **State disappears after reboot:** add the path to `persistance` in the relevant
+  module or host configuration.
+- **Untracked `local.nix` has no effect:** pure flake evaluation ignores untracked files.
+  Put non-secret values in the tracked host config or use a deliberate secret-manager
+  integration.
+- **Disk not found:** check `lsblk` and the `device` in `hosts/<name>/disko.nix`.
+- **Build fails after input update:** roll back `flake.lock`, then update one input at a
+  time and run `nix flake check`.
+
+## Secrets and state
+
+- Never commit passwords, password hashes, private keys, API tokens, Tailscale auth
+  keys, or `.env` files.
+- Prefer `hashedPasswordFile` pointing to `/persistent/passwd` or another untracked
+  location.
+- SSH host keys, user SSH keys, GPG state, Tailscale state, and application credentials
+  belong on `/persistent`, not in Git.
+- Review `.gitignore` and `git status` before every push.
+- If a secret was ever committed, rotate it and rewrite history before publishing.
+
+## Pre-publish privacy checklist
+
+Automated searches help, but manual review is required. Before pushing to a public
+repository:
+
+```sh
+git status --short
+git diff
+git diff --cached
+git ls-files
+
+# Look for emails, home paths, host names, private IPs, Tailscale domains, UUIDs
+git grep -nE '(@|/home/|hostname|tailscale|ts\.net|by-uuid|100\.|192\.168\.|10\.|172\.)'
+git grep -nE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+git grep -nE 'password|passwd|secret|token|private.?key'
+
+# Inspect history as well as the working tree
+git log -p --all -- . ':!flake.lock'
+```
+
+Checklist:
+
+- [ ] Replace or remove personal usernames, full names, emails, hostnames, and private
+      IPs/Tailscale domains.
+- [ ] Remove real disk UUIDs and any hardware serial numbers.
+- [ ] Review `hosts/myMachine/` or remove it from a public fork if it contains personal
+      values.
+- [ ] Confirm no password hashes, keys, tokens, or secret files are tracked.
+- [ ] Check image and asset metadata for embedded personal information.
+- [ ] Review `local/`, `secrets/`, and ignored files; ensure they are not force-added.
+- [ ] Review Git history, not just the current files.
+- [ ] Run `nix flake check` after sanitizing.
+- [ ] Consider keeping the repository private if you want to retain host/user identity.

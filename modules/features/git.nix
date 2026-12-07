@@ -1,23 +1,18 @@
-{ self, inputs, ... }: {
-  flake.nixosModules.git = { pkgs, ... }: {
-    environment.systemPackages = [
-      self.packages.${pkgs.stdenv.hostPlatform.system}.myGit
-      self.packages.${pkgs.stdenv.hostPlatform.system}.myNh
-    ];
-  };
-
-  perSystem = { pkgs, ... }: {
-    packages.myGit = inputs.wrapper-modules.wrappers.git.wrap {
-      inherit pkgs;
-      settings.user = {
-        name  = "Luke Josiah M. Nadal";
-        email = "ruukuj@disroot.org";
+{ inputs, ... }: {
+  flake.nixosModules.git = { config, pkgs, ... }: {
+    programs.git = {
+      enable = true;
+      config = {
+        user.name  = config.preferences.git.userName;
+        user.email = config.preferences.git.userEmail;
       };
     };
 
-    packages.myNh = inputs.wrapper-modules.wrappers.nh.wrap {
-      inherit pkgs;
-      flake = "$HOME/mynixos";
-    };
+    environment.systemPackages = [
+      (inputs.wrapper-modules.wrappers.nh.wrap {
+        inherit pkgs;
+        flake = config.preferences.git.nhFlakePath;
+      })
+    ];
   };
 }

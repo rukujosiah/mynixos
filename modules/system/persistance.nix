@@ -1,5 +1,5 @@
 {
-  flake.nixosModules.persistance = { config, lib, ... }:
+  flake.nixosModules.persistance = { config, lib, options, ... }:
   let
     cfg   = config.persistance;
     entry = lib.types.either lib.types.str lib.types.attrs;
@@ -18,10 +18,15 @@
       system.files       = mkEntries "absolute system files to keep";
     };
 
-    config.preservation.preserveAt."/persistent" = {
-      inherit (cfg.system) directories files;
-      users.${config.preferences.user.name}.directories =
-        cfg.data.directories ++ cfg.cache.directories;
+    config = lib.mkIf (options ? preservation) {
+      preservation.preserveAt."/persistent" = {
+        inherit (cfg.system) directories files;
+
+        users = lib.optionalAttrs (options ? preferences) {
+          ${config.preferences.user.name}.directories =
+            cfg.data.directories ++ cfg.cache.directories;
+        };
+      };
     };
   };
 }

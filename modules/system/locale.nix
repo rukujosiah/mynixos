@@ -1,24 +1,27 @@
-{
-  flake.nixosModules.locale = {
+{ ... }: {
+  flake.nixosModules.locale = { config, lib, ... }:
+  let
+    cfg = config.preferences.locale;
+  in {
     i18n = {
-      defaultLocale = "en_US.UTF-8";
-      supportedLocales = [
-        "en_US.UTF-8/UTF-8"
-        "en_PH.UTF-8/UTF-8"
-        "ja_JP.UTF-8/UTF-8"
-      ];
-      extraLocaleSettings = {
-        LC_ADDRESS        = "en_PH.UTF-8";
-        LC_IDENTIFICATION = "en_PH.UTF-8";
-        LC_MEASUREMENT    = "en_PH.UTF-8";
-        LC_MONETARY       = "en_PH.UTF-8";
-        LC_NAME           = "en_PH.UTF-8";
-        LC_NUMERIC        = "en_PH.UTF-8";
-        LC_PAPER          = "en_PH.UTF-8";
-        LC_TELEPHONE      = "en_PH.UTF-8";
-        LC_TIME           = "en_PH.UTF-8";
+      defaultLocale = cfg.defaultLocale;
+      supportedLocales = lib.unique (
+        [ "${cfg.defaultLocale}/UTF-8" ]
+        ++ lib.optional (cfg.extraLocale != null) "${cfg.extraLocale}/UTF-8"
+      );
+      extraLocaleSettings = lib.optionalAttrs (cfg.extraLocale != null) {
+        LC_ADDRESS        = cfg.extraLocale;
+        LC_IDENTIFICATION = cfg.extraLocale;
+        LC_MEASUREMENT    = cfg.extraLocale;
+        LC_MONETARY       = cfg.extraLocale;
+        LC_NAME           = cfg.extraLocale;
+        LC_NUMERIC        = cfg.extraLocale;
+        LC_PAPER          = cfg.extraLocale;
+        LC_TELEPHONE      = cfg.extraLocale;
+        LC_TIME           = cfg.extraLocale;
       };
     };
-    time.timeZone = "Asia/Manila";
+
+    time.timeZone = cfg.timeZone;
   };
 }

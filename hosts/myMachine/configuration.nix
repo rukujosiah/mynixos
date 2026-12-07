@@ -1,0 +1,70 @@
+{ config, pkgs, lib, self, networkHostName, ... }:
+let
+  user = config.preferences.user.name;
+  niri = lib.getExe self.packages.${pkgs.stdenv.hostPlatform.system}.myNiri;
+in {
+  boot.loader.systemd-boot.enable      = true;
+  boot.loader.efi.canTouchEfiVariables = true;
+  boot.kernelPackages                  = pkgs.linuxPackages_latest;
+
+  preferences.user.name               = "nixruuku";
+  preferences.user.hashedPasswordFile = "/persistent/passwd";
+
+  networking.hostName              = networkHostName;
+  networking.networkmanager.enable = true;
+
+  services.greetd = {
+    enable = true;
+    settings = {
+      default_session.command =
+        "${pkgs.tuigreet}/bin/tuigreet --time --remember --cmd ${niri}";
+      initial_session = {
+        command = niri;
+        inherit user;
+      };
+    };
+  };
+
+  security.polkit.enable = true;
+  services.dbus.enable   = true;
+
+  xdg.portal = {
+    enable       = true;
+    extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+    config.common.default = [ "gtk" ];
+  };
+
+  hardware.graphics.enable       = true;
+  hardware.bluetooth.enable      = true;
+  hardware.bluetooth.powerOnBoot = true;
+
+  persistance.system.directories = [
+    "/var/lib/bluetooth"
+    "/var/lib/NetworkManager"
+  ];
+
+  users.users.${user}.extraGroups = [ "networkmanager" "video" "audio" ];
+
+  nixpkgs.overlays = [
+    (_: prev: { openldap = prev.openldap.overrideAttrs (_: { doCheck = false; }); })
+  ];
+
+  fonts.packages = with pkgs; [
+    nerd-fonts.jetbrains-mono
+    ubuntu-sans cm_unicode corefonts unifont
+    noto-fonts-cjk-sans
+  ];
+  fonts.fontconfig.defaultFonts = {
+    serif     = [ "Ubuntu Sans" ];
+    sansSerif = [ "Ubuntu Sans" ];
+    monospace = [ "JetBrainsMono Nerd Font" ];
+  };
+
+  environment.systemPackages = with pkgs; [
+    xwayland-satellite
+    nautilus
+    pavucontrol
+  ];
+
+  system.stateVersion = "24.11";
+}
