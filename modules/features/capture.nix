@@ -47,7 +47,16 @@
         [ -n "$region" ] || exit 0
 
         file="$dir/$(date +%Y%m%d-%H%M%S).mp4"
-        nohup wf-recorder -g "$region" -f "$file" >/dev/null 2>&1 &
+
+        # PipeWire backend: -a with no source captures the default sink monitor
+        # (desktop audio). Set AUDIO_SOURCE to a node name to record e.g. a mic.
+        audio_args=(-a)
+        if [ -n "''${AUDIO_SOURCE:-}" ]; then
+          audio_args=(-a "$AUDIO_SOURCE")
+        fi
+
+        nohup wf-recorder --audio-backend=pipewire "''${audio_args[@]}" \
+          -g "$region" -f "$file" >/dev/null 2>&1 &
         echo "$!" > "$pidfile"
       '';
     };

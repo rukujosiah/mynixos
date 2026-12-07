@@ -96,8 +96,8 @@
 
     packages.myZsh = inputs.wrapper-modules.wrappers.zsh.wrap {
       inherit pkgs;
-      skipGlobalRC = true;
-      runtimePkgs  = toolPkgs;
+      skipGlobalRC  = true;
+      extraPackages = toolPkgs;
 
       zshAliases = {
         ls = "eza --icons";

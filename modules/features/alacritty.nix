@@ -10,7 +10,7 @@
       inherit pkgs;
       settings = {
         env.TERM = "xterm-256color";
-        terminal.shell.program = lib.getExe self'.packages.myFish;
+        terminal.shell.program = lib.getExe self'.packages.myZsh;
         window = {
           opacity     = 0.95;
           decorations = "None";

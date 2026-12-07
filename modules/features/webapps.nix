@@ -34,6 +34,8 @@
           # (webapp "a" "Claude"      "https://claude.ai/login")
           (webapp "e" "Email"       "https://webmail.disroot.org/?_task=login")
           (webapp "g" "Gemini"      "https://gemini.google.com/app")
+	  (webapp "l" "IRC"         "https://thecompendium.tail3928dc.ts.net")
+	  (webapp "m" "Fluxer"      "https://flux.mooj.moe/")
           (webapp "t" "JD-2"        "${home}:5800")
           (webapp "j" "Jellyfin"    "${home}:8096")
           (webapp "k" "Komga"       "${home}:8123")

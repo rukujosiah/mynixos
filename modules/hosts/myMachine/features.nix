@@ -6,7 +6,7 @@
       pipewire
 
       gtk
-      fish
+      zsh
       git
       niri
       capture
