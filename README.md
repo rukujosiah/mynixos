@@ -63,6 +63,7 @@ and `hosts/_template/` is intentionally left unimported until copied.
   nix --extra-experimental-features 'nix-command flakes' --version
   ```
 - A target disk with no data you need, or a separate test disk.
+- Root/sudo access for disko and installation.
 - Optional: [`nh`](https://github.com/nix-community/nh) for friendlier rebuilds.
 - `disko` is provided through the flake; no global install is required.
 
@@ -77,8 +78,9 @@ cd mynixos
 The script prompts for keyboard layout, time zone, username, optional Git full name and
 email, hostname, install disk, and a destructive overwrite confirmation. It copies
 `hosts/_template` to `hosts/<name>`, registers the host in `hosts/default.nix`, stages
-the new files, and runs a safe build verification. It never modifies `hosts/myMachine`
-and never writes passwords, hashes, keys, or other secrets.
+the new files, and runs a safe build verification. Disko is optional and only runs after
+an explicit opt-in. It never modifies `hosts/myMachine` and never writes passwords,
+hashes, keys, or other secrets.
 
 Validate the flake:
 
@@ -95,6 +97,7 @@ nixos-rebuild build --flake .#<name>
 ```
 
 Install or switch only after reviewing the generated hardware and disk configuration.
+For the full installer flow, see [Installing from a NixOS Live USB](#installing-from-a-nixos-live-usb).
 
 ## Guided setup vs manual host creation
 
@@ -118,7 +121,11 @@ The script:
 8. Stages `hosts/<name>` and `hosts/default.nix` with `git add -N` when possible.
 9. Runs `nix flake check` and `nixos-rebuild build` as safe verification and reports
    pass/fail.
-10. Reminds you to generate `hardware.nix` and prints installation commands.
+10. Optionally runs disko after a passing build if `--run-disko` was supplied or you
+    answer yes to the post-build prompt; the default is skip.
+11. Refuses to run disko if target partitions are mounted unless `--force-mounted` is
+    supplied.
+12. Reminds you to generate `hardware.nix` and prints installation commands.
 
 If you skip Git full name or email, the preference module defaults apply; set them later
 if needed.
@@ -150,7 +157,10 @@ Then:
 6. Enable optional features in `hosts/<name>/features.nix`.
 7. Build and check.
 
-## Disk setup and installation
+## Installing from a NixOS Live USB
+
+This is the end-to-end flow for installing on a machine booted from a NixOS live USB.
+The live environment needs network access to fetch flake inputs and disko.
 
 The template assumes a UEFI system with:
 
@@ -160,44 +170,126 @@ The template assumes a UEFI system with:
 - tmpfs mounted at `/`
 - `/persistent` and `/nix` as the durable filesystems
 
-Review `hosts/<name>/disko.nix` before running anything destructive. Replace
-`/dev/CHANGEME` with the target disk, for example `/dev/nvme0n1` or `/dev/sda`.
+Review `hosts/<name>/disko.nix` before running anything destructive.
 
-From a NixOS live environment:
+### 1. Clone and create the host
 
 ```sh
 git clone <your-repo-url> mynixos
 cd mynixos
-
-# Review the disk layout first.
-sudo nix --extra-experimental-features 'nix-command flakes' \
-  run github:nix-community/disko/latest -- \
-  --mode disko ./hosts/<name>/disko.nix
+./scripts/new-host.sh
 ```
 
-Generate hardware information **without filesystem entries**, because disko owns the
-filesystems:
+Answer the eight prompts. The script confirms the destructive disk warning before
+writing files, then:
+
+- writes the host and updates `hosts/default.nix`
+- stages `hosts/<name>` and `hosts/default.nix` with `git add -N` when possible
+- runs `nix flake check` and `nixos-rebuild build --flake .#<name>`
+- reports build pass/fail; disko only runs after a passing build
+- asks whether to run disko after a passing build; the default is skip
+- refuses to run disko when the target disk has mounted partitions unless
+  `--force-mounted` is supplied
+
+To opt into disko without the post-build prompt:
 
 ```sh
-sudo nixos-generate-config --no-filesystems --root /mnt
-cp /mnt/etc/nixos/hardware-configuration.nix hosts/<name>/hardware.nix
+./scripts/new-host.sh --run-disko
 ```
 
-Or, before mounting:
+Only use the mounted-partition override from the initial run, when you are certain:
+
+```sh
+./scripts/new-host.sh --run-disko --force-mounted
+```
+
+If build verification fails, fix it before installation. The disk has not been changed
+by the build checks.
+
+### 2. Generate `hardware.nix`
+
+Before partitioning, generate hardware information without filesystem entries because
+disko owns the filesystems:
 
 ```sh
 sudo nixos-generate-config --no-filesystems --show-hardware-config \
   > hosts/<name>/hardware.nix
 ```
 
-Then install:
+Review the generated file. Then re-run the safe build verification:
+
+```sh
+git add .
+nix flake check
+nixos-rebuild build --flake .#<name>
+```
+
+If you already let the script run disko, generate from the mounted target instead:
+
+```sh
+sudo nixos-generate-config --no-filesystems --root /mnt
+sudo cp /mnt/etc/nixos/hardware-configuration.nix hosts/<name>/hardware.nix
+sudo chown "$(id -u):$(id -g)" hosts/<name>/hardware.nix
+```
+
+Then re-run `nix flake check` and `nixos-rebuild build --flake .#<name>`.
+
+### 3. Run disko
+
+Only after reviewing `hosts/<name>/disko.nix` and backing up any data. This erases the
+selected disk with no recovery.
+
+If the script did not run disko:
+
+```sh
+sudo nix --extra-experimental-features 'nix-command flakes' \
+  run github:nix-community/disko/latest -- \
+  --mode disko ./hosts/<name>/disko.nix
+```
+
+Before running it manually, confirm no partitions on the target disk are mounted:
+
+```sh
+lsblk -o NAME,SIZE,MOUNTPOINT /dev/<disk>
+```
+
+If the script refused because partitions are mounted, unmount them first. If you
+intentionally used `--force-mounted` during host creation, review the warning; otherwise
+run disko manually after unmounting.
+
+### 4. Install NixOS
 
 ```sh
 sudo nixos-install --flake .#<name>
 ```
 
-Set a root password when prompted, or configure the normal user's password before
-reboot. After first boot, use `passwd <user>` if needed.
+Set a root password when prompted. The normal user's password is configured separately.
+
+### 5. Set user credentials
+
+Set the user's password before rebooting:
+
+```sh
+sudo nixos-enter --root /mnt -c 'passwd <user>'
+```
+
+Or set it after first boot as root:
+
+```sh
+sudo passwd <user>
+```
+
+Do not write plaintext passwords into tracked files. If you want declarative password
+setup, point `preferences.user.hashedPasswordFile` at an untracked file under
+`/persistent` or another secure location.
+
+### 6. Reboot
+
+```sh
+sudo reboot
+```
+
+Remove the live USB before booting the installed system.
 
 ## Impermanence and persistence
 

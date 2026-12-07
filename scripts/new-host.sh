@@ -19,12 +19,46 @@ section() {
   printf '\n== %s ==\n' "$*"
 }
 
-for command in awk cp grep mktemp mv; do
+for command in awk cat cp grep mktemp mv; do
   command -v "$command" >/dev/null 2>&1 || die "missing required command: $command"
 done
 
 [[ -d "$template_dir" ]] || die "template not found: $template_dir"
 [[ -f "$hosts_file" ]] || die "host registry not found: $hosts_file"
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/new-host.sh [--run-disko] [--force-mounted]
+
+  --run-disko       Run disko after a passing build verification without asking.
+  --force-mounted   Allow disko even if the target disk has mounted partitions.
+  -h, --help        Show this help.
+
+Without --run-disko, the script asks after build verification; the default is skip.
+EOF
+}
+
+run_disko_requested=0
+force_mounted=0
+
+while (( $# > 0 )); do
+  case "$1" in
+    --run-disko)
+      run_disko_requested=1
+      ;;
+    --force-mounted)
+      force_mounted=1
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "unknown option: $1 (use --help)"
+      ;;
+  esac
+  shift
+done
 
 prompt() {
   local var_name="$1"
@@ -130,6 +164,95 @@ run_nixos_rebuild_build() {
     return 0
   fi
   note "FAIL: nixos-rebuild build"
+  return 1
+}
+
+run_disko_install() {
+  local disk="$1"
+  local disko_file="$target_dir/disko.nix"
+  local nix_bin
+  local mounted=""
+  local -a disko_cmd
+
+  grep -Fq -- "device = \"$disk\";" "$disko_file" \
+    || {
+      note "FAIL: $disko_file does not point at $disk."
+      return 1
+    }
+
+  if ! command -v lsblk >/dev/null 2>&1; then
+    note "WARNING: lsblk is unavailable; cannot check mounted partitions."
+    if (( force_mounted )); then
+      note "WARNING: --force-mounted supplied; continuing without a mount check."
+    else
+      note "Refusing to run disko without a mount check. Run disko manually only if you are certain."
+      return 1
+    fi
+  else
+    local mount_check_ok=1
+    if ! mounted="$(lsblk -nrpo NAME,MOUNTPOINTS "$disk" 2>/dev/null)"; then
+      if ! mounted="$(lsblk -nrpo NAME,MOUNTPOINT "$disk" 2>/dev/null)"; then
+        mount_check_ok=0
+        mounted=""
+      fi
+    fi
+
+    if (( mount_check_ok == 0 )); then
+      note "WARNING: lsblk could not check mounted partitions on $disk."
+      if (( force_mounted )); then
+        note "WARNING: --force-mounted supplied; continuing without a mount check."
+      else
+        note "Refusing to run disko without a mount check. Use --force-mounted to override."
+        return 1
+      fi
+    else
+      mounted="$(printf '%s\n' "$mounted" | awk 'NF > 1 { print }')"
+
+      if [[ -n "$mounted" ]]; then
+        note "WARNING: mounted partitions detected on $disk:"
+        printf '%s\n' "$mounted" | awk '{ print "  " $0 }'
+        if (( force_mounted )); then
+          note "WARNING: --force-mounted supplied; continuing anyway."
+        else
+          note "Refusing to run disko while partitions are mounted."
+          note "Unmount them, then run disko manually if you are certain."
+          return 1
+        fi
+      else
+        note "PASS: no mounted partitions detected on $disk."
+      fi
+    fi
+  fi
+
+  nix_bin="$(command -v nix || true)"
+  [[ -n "$nix_bin" ]] || {
+    note "FAIL: nix not found; cannot run disko."
+    return 1
+  }
+
+  if [[ "$EUID" -eq 0 ]]; then
+    disko_cmd=(
+      "$nix_bin" --extra-experimental-features "nix-command flakes"
+      run github:nix-community/disko/latest --
+      --mode disko "./hosts/$host_name/disko.nix"
+    )
+  elif command -v sudo >/dev/null 2>&1; then
+    disko_cmd=(
+      sudo "$nix_bin" --extra-experimental-features "nix-command flakes"
+      run github:nix-community/disko/latest --
+      --mode disko "./hosts/$host_name/disko.nix"
+    )
+  else
+    note "FAIL: disko requires root and sudo is unavailable."
+    return 1
+  fi
+
+  note "Running: ${disko_cmd[*]}"
+  if (cd "$repo_root" && "${disko_cmd[@]}"); then
+    note "PASS: disko completed."
+    return 0
+  fi
+  note "FAIL: disko did not complete."
   return 1
 }
 
@@ -363,6 +486,43 @@ else
   verification_failed=1
 fi
 
+disko_completed=0
+disko_failed=0
+
+if (( verification_failed == 0 )); then
+  if (( run_disko_requested )); then
+    note "Disko requested with --run-disko."
+  else
+    disko_answer="n"
+    if ! read -r -p "Run disko now and erase $install_disk? [y/N]: " disko_answer; then
+      disko_answer="n"
+    fi
+    [[ -n "$disko_answer" ]] || disko_answer="n"
+    case "${disko_answer,,}" in
+      y | yes)
+        run_disko_requested=1
+        ;;
+      *)
+        run_disko_requested=0
+        ;;
+    esac
+  fi
+
+  if (( run_disko_requested )); then
+    section "Disk installation"
+    if run_disko_install "$install_disk"; then
+      disko_completed=1
+    else
+      disko_failed=1
+    fi
+  else
+    note "Disko skipped."
+  fi
+else
+  note "Disko skipped because build verification did not pass."
+  run_disko_requested=0
+fi
+
 section "Done"
 note "Created:       hosts/$host_name"
 note "Registered:    ./$host_name in hosts/default.nix"
@@ -375,10 +535,34 @@ note "Password:      not written; configure a hash/password manually"
 [[ -n "$full_name" ]] || note "Git full name: skipped"
 [[ -n "$email" ]] || note "Git email:     skipped"
 
-cat <<EOF
+if (( disko_completed )); then
+  cat <<EOF
 
 Next steps:
-  1. Generate or copy the hardware configuration:
+  1. Generate hardware.nix for the now-mounted target:
+       sudo nixos-generate-config --no-filesystems --root /mnt
+       sudo cp /mnt/etc/nixos/hardware-configuration.nix hosts/$host_name/hardware.nix
+       sudo chown "\$(id -u):\$(id -g)" hosts/$host_name/hardware.nix
+
+  2. Re-run build verification after hardware.nix changes:
+       git add .
+       nix flake check
+       nixos-rebuild build --flake .#$host_name
+
+  3. Install NixOS:
+       sudo nixos-install --flake .#$host_name
+
+  4. Set the user's password before rebooting:
+       sudo nixos-enter --root /mnt -c 'passwd $user_name'
+
+  5. Reboot:
+       sudo reboot
+EOF
+else
+  cat <<EOF
+
+Next steps:
+  1. Generate hardware.nix before partitioning (disko owns filesystems):
        sudo nixos-generate-config --no-filesystems --show-hardware-config > hosts/$host_name/hardware.nix
 
   2. Review hosts/$host_name/disko.nix and confirm the disk target.
@@ -388,12 +572,21 @@ Next steps:
        nix flake check
        nixos-rebuild build --flake .#$host_name
 
-  4. Only after reviewing the disk and backing up data, install (DESTRUCTIVE):
+  4. Only after reviewing the disk and backing up data, run disko (DESTRUCTIVE):
        sudo nix --extra-experimental-features 'nix-command flakes' \\
          run github:nix-community/disko/latest -- \\
          --mode disko ./hosts/$host_name/disko.nix
+
+  5. Install NixOS:
        sudo nixos-install --flake .#$host_name
+
+  6. Set the user's password before rebooting:
+       sudo nixos-enter --root /mnt -c 'passwd $user_name'
+
+  7. Reboot:
+       sudo reboot
 EOF
+fi
 
 if (( verification_failed )); then
   note ""
@@ -403,3 +596,14 @@ fi
 
 note ""
 note "Verification: PASSED (nix flake check and nixos-rebuild build)."
+
+if (( disko_failed )); then
+  note "Disko: FAILED or refused. Host files remain; resolve the warning and rerun disko manually."
+  exit 1
+fi
+
+if (( disko_completed )); then
+  note "Disko: PASSED (target disk partitioned and mounted)."
+else
+  note "Disko: SKIPPED. Review the disk and run disko manually when ready."
+fi
