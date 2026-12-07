@@ -76,9 +76,9 @@ cd mynixos
 
 The script prompts for keyboard layout, time zone, username, optional Git full name and
 email, hostname, install disk, and a destructive overwrite confirmation. It copies
-`hosts/_template` to `hosts/<name>`, registers the host in `hosts/default.nix`, and
-prints the next commands. It never modifies `hosts/myMachine` and never writes
-passwords, hashes, keys, or other secrets.
+`hosts/_template` to `hosts/<name>`, registers the host in `hosts/default.nix`, stages
+the new files, and runs a safe build verification. It never modifies `hosts/myMachine`
+and never writes passwords, hashes, keys, or other secrets.
 
 Validate the flake:
 
@@ -115,7 +115,10 @@ The script:
 5. Replaces keyboard, time zone, host/network, disk, and username placeholders.
 6. Writes Git full name/email only if provided.
 7. Registers `./<name>` in `hosts/default.nix` if it is missing.
-8. Reminds you to generate `hardware.nix` and prints validation/build commands.
+8. Stages `hosts/<name>` and `hosts/default.nix` with `git add -N` when possible.
+9. Runs `nix flake check` and `nixos-rebuild build` as safe verification and reports
+   pass/fail.
+10. Reminds you to generate `hardware.nix` and prints installation commands.
 
 If you skip Git full name or email, the preference module defaults apply; set them later
 if needed.

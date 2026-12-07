@@ -73,6 +73,66 @@ replace_line() {
   mv "$tmp" "$file"
 }
 
+stage_new_host_files() {
+  local host_path="hosts/$host_name"
+
+  if command -v git >/dev/null 2>&1; then
+    if ! git -C "$repo_root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      note "WARNING: $repo_root is not a Git work tree; skipped git add -N."
+      return 1
+    fi
+    if git -C "$repo_root" add -N -- "$host_path" hosts/default.nix; then
+      note "PASS: staged $host_path and hosts/default.nix with git add -N."
+      return 0
+    fi
+    note "WARNING: git add -N failed; continuing without staging."
+    return 1
+  fi
+
+  if command -v nix >/dev/null 2>&1; then
+    note "git not found; trying nix shell nixpkgs#git for staging."
+    if nix --extra-experimental-features "nix-command flakes" \
+      shell nixpkgs#git -c git -C "$repo_root" add -N -- \
+      "$host_path" hosts/default.nix; then
+      note "PASS: staged $host_path and hosts/default.nix with nix-provided git."
+      return 0
+    fi
+    note "WARNING: could not stage files (offline or nix/git unavailable); continuing."
+    return 1
+  fi
+
+  note "WARNING: git is not in PATH and nix is unavailable; skipped staging."
+  return 1
+}
+
+run_flake_check() {
+  note 'Running: nix --extra-experimental-features "nix-command flakes" flake check'
+  if (cd "$repo_root" && nix --extra-experimental-features "nix-command flakes" flake check); then
+    note "PASS: nix flake check"
+    return 0
+  fi
+  note "FAIL: nix flake check"
+  return 1
+}
+
+run_nixos_rebuild_build() {
+  local -a rebuild_cmd
+
+  if nixos-rebuild --help 2>&1 | grep -q -- '--extra-experimental-features'; then
+    rebuild_cmd=(nixos-rebuild build --extra-experimental-features "nix-command flakes" --flake ".#$host_name")
+  else
+    rebuild_cmd=(nixos-rebuild build --flake ".#$host_name")
+  fi
+
+  note "Running: ${rebuild_cmd[*]}"
+  if (cd "$repo_root" && "${rebuild_cmd[@]}"); then
+    note "PASS: nixos-rebuild build"
+    return 0
+  fi
+  note "FAIL: nixos-rebuild build"
+  return 1
+}
+
 section "New NixOS host"
 note "This creates a new host from hosts/_template and registers it in hosts/default.nix."
 note "It never modifies hosts/myMachine and never writes passwords or secret values."
@@ -278,6 +338,31 @@ fi
 host_registered \
   || die "failed to register ./$host_name in $hosts_file; add it manually"
 
+section "Staging new host files"
+if stage_new_host_files; then :; fi
+
+section "Build verification"
+note "Using the copied hardware.nix; regenerate it for this machine before installing."
+verification_failed=0
+
+if command -v nix >/dev/null 2>&1; then
+  if ! run_flake_check; then
+    verification_failed=1
+  fi
+else
+  note "SKIP: nix not found; nix flake check was not run."
+  verification_failed=1
+fi
+
+if command -v nixos-rebuild >/dev/null 2>&1; then
+  if ! run_nixos_rebuild_build; then
+    verification_failed=1
+  fi
+else
+  note "SKIP: nixos-rebuild not found; build was not run."
+  verification_failed=1
+fi
+
 section "Done"
 note "Created:       hosts/$host_name"
 note "Registered:    ./$host_name in hosts/default.nix"
@@ -298,7 +383,7 @@ Next steps:
 
   2. Review hosts/$host_name/disko.nix and confirm the disk target.
 
-  3. Test the build on this machine (does not touch disks):
+  3. If build verification failed above, fix and rerun:
        git add .
        nix flake check
        nixos-rebuild build --flake .#$host_name
@@ -309,3 +394,12 @@ Next steps:
          --mode disko ./hosts/$host_name/disko.nix
        sudo nixos-install --flake .#$host_name
 EOF
+
+if (( verification_failed )); then
+  note ""
+  note "Verification: FAILED or incomplete. Host files were written; do not install until it passes."
+  exit 1
+fi
+
+note ""
+note "Verification: PASSED (nix flake check and nixos-rebuild build)."
