@@ -18,7 +18,8 @@ Then complete the checklist:
    ```
 
 4. In `hosts/<name>/disko.nix`, replace `/dev/CHANGEME` with the target disk and review the partition layout.
-5. In `hosts/<name>/configuration.nix`, set the user identity, password source, locale, and `system.stateVersion`.
+5. In `hosts/<name>/configuration.nix`, set the user name, optional Git full name/email,
+   keyboard layout, time zone, password source, and `system.stateVersion`.
 6. Enable the optional features this device needs in `hosts/<name>/features.nix`.
 7. If needed, enable the optional secondary filesystem in `hosts/<name>/storage.nix`.
 8. Validate and build from the repository root:

@@ -33,9 +33,9 @@ prompt() {
   local answer=""
 
   if [[ -n "$default_value" ]]; then
-    read -r -p "$message [$default_value]: " answer || true
+    read -r -p "$message [$default_value]: " answer || die "input closed"
   else
-    read -r -p "$message: " answer || true
+    read -r -p "$message: " answer || die "input closed"
   fi
 
   if [[ -z "$answer" ]]; then
@@ -49,8 +49,8 @@ validate_text() {
   local label="$1"
   local value="$2"
 
-  if printf '%s' "$value" | grep -q '["\\]'; then
-    die "$label cannot contain double quotes or backslashes"
+  if printf '%s' "$value" | grep -q '["\\$]'; then
+    die "$label cannot contain double quotes, backslashes, or dollar signs"
   fi
 }
 
@@ -59,6 +59,11 @@ replace_line() {
   local needle="$2"
   local replacement="$3"
   local tmp
+  local count
+
+  count="$(grep -Fc -- "$needle" "$file" || true)"
+  [[ "$count" == "1" ]] \
+    || die "expected exactly one template line matching '$needle' in $file"
 
   tmp="$(mktemp "${file}.XXXXXX")"
   awk -v needle="$needle" -v replacement="$replacement" '
@@ -72,10 +77,48 @@ section "New NixOS host"
 note "This creates a new host from hosts/_template and registers it in hosts/default.nix."
 note "It never modifies hosts/myMachine and never writes passwords or secret values."
 
+section "Keyboard layout"
+prompt keyboard_layout "Keyboard layout" "us"
+validate_text "Keyboard layout" "$keyboard_layout"
+[[ "$keyboard_layout" =~ ^[A-Za-z0-9_-]+$ ]] \
+  || die "keyboard layout may only contain letters, numbers, hyphens, and underscores"
+
+section "Time zone"
+prompt timezone "Time zone" "UTC"
+validate_text "Time zone" "$timezone"
+[[ "$timezone" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ ]] \
+  || die "time zone must look like UTC or Europe/Berlin"
+
+section "User"
 while true; do
-  prompt host_name "New host name (for example: laptop)"
+  prompt user_name "Username" ""
+  [[ -n "$user_name" ]] || {
+    note "Username is required."
+    continue
+  }
+  [[ "$user_name" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]] || {
+    note "Use letters, numbers, hyphens, or underscores, starting with a letter or underscore."
+    continue
+  }
+  validate_text "Username" "$user_name"
+  break
+done
+
+prompt full_name "Full name for Git (optional, Enter skips)" ""
+[[ -z "$full_name" ]] || validate_text "Full name" "$full_name"
+
+prompt email "Email for Git (optional, Enter skips)" ""
+if [[ -n "$email" ]]; then
+  validate_text "Email" "$email"
+  [[ "$email" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]] \
+    || die "email address is not valid"
+fi
+
+section "Hostname"
+while true; do
+  prompt host_name "Hostname (host directory/config and network hostname)" ""
   [[ -n "$host_name" ]] || {
-    note "Host name is required."
+    note "Hostname is required."
     continue
   }
   [[ "$host_name" != "myMachine" && "$host_name" != "_template" ]] || {
@@ -93,41 +136,81 @@ while true; do
   break
 done
 
-default_network_name="${host_name//_/-}"
-prompt network_hostname "Network hostname (optional)" "$default_network_name"
-[[ "$network_hostname" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] \
-  || die "invalid network hostname: $network_hostname"
-
-section "User and preferences"
-note "Leave identity fields at CHANGEME to fill them in manually later."
-prompt user_name "Login user name" "CHANGEME"
-prompt full_name "Full name" "CHANGEME"
-prompt email "Email" "CHANGEME@example.com"
-prompt password_file "Password hash file path (optional, not the password)" ""
-
-validate_text "Login user name" "$user_name"
-validate_text "Full name" "$full_name"
-validate_text "Email" "$email"
-validate_text "Password hash file path" "$password_file"
-
-if [[ -n "$password_file" && "$password_file" != /* ]]; then
-  die "password hash file path must be absolute, for example /persistent/passwd"
+network_hostname="${host_name//_/-}"
+if [[ "$network_hostname" != "$host_name" ]]; then
+  note "Network hostname will be $network_hostname because underscores are not valid."
 fi
 
-section "Disk and state"
-prompt disk_target "Disk target for disko.nix" "/dev/CHANGEME"
-[[ "$disk_target" =~ ^/dev/[A-Za-z0-9._/-]+$ ]] \
-  || die "disk target must look like /dev/nvme0n1 or /dev/sda"
+section "Install disk"
+disks=()
+if command -v lsblk >/dev/null 2>&1; then
+  mapfile -t disks < <(lsblk -dpno NAME,SIZE,TYPE,MODEL 2>/dev/null | awk '$3 == "disk"')
+  if (( ${#disks[@]} > 0 )); then
+    note "Available disks:"
+    for i in "${!disks[@]}"; do
+      printf '  %d) %s\n' "$((i + 1))" "${disks[$i]}"
+    done
+  else
+    note "No disks detected; enter a device path."
+  fi
+else
+  note "lsblk is unavailable; enter a device path."
+fi
 
-prompt state_version "NixOS stateVersion" "24.11"
-[[ "$state_version" =~ ^[0-9]{2}\.[0-9]{2}$ ]] \
-  || die "stateVersion must look like 24.11 or 25.05"
+while true; do
+  prompt disk_choice "Install disk (number or /dev/path)" ""
+  [[ -n "$disk_choice" ]] || {
+    note "Disk selection is required."
+    continue
+  }
 
-prompt write_identity "Write non-secret identity values into the copied host config? (Y/n; n leaves CHANGEME for manual or local overrides)" "Y"
-case "${write_identity,,}" in
-  y | yes) write_identity="yes" ;;
-  *) write_identity="no" ;;
-esac
+  if [[ "$disk_choice" =~ ^[0-9]+$ ]]; then
+    disk_index=$((disk_choice - 1))
+    if (( disk_index >= 0 && disk_index < ${#disks[@]} )); then
+      install_disk="$(awk '{print $1}' <<< "${disks[$disk_index]}")"
+      disk_description="${disks[$disk_index]}"
+      break
+    fi
+    note "Choose a number from the list."
+    continue
+  fi
+
+  if [[ "$disk_choice" =~ ^/dev/[A-Za-z0-9._/-]+$ ]]; then
+    install_disk="$disk_choice"
+    disk_description="$install_disk"
+    break
+  fi
+
+  note "Enter a disk number or a /dev/... path."
+done
+
+[[ -b "$install_disk" ]] || die "$install_disk is not a block device"
+if command -v lsblk >/dev/null 2>&1; then
+  disk_type="$(lsblk -dno TYPE "$install_disk" 2>/dev/null || true)"
+  [[ -z "$disk_type" || "$disk_type" == "disk" ]] \
+    || die "$install_disk is a $disk_type, not a whole disk"
+fi
+
+section "Destructive confirmation"
+cat <<EOF
+WARNING: The selected disk will be erased during installation:
+
+  $disk_description
+
+Everything on that disk, including all partitions, filesystems, and data, will be
+overwritten with NO RECOVERY POSSIBLE.
+
+This script does not run disko or erase the disk. It only writes the selected
+device into hosts/$host_name/disko.nix and prints the destructive command.
+
+Type exactly "yes" to continue. Press Enter or type anything else to abort.
+EOF
+
+prompt disk_confirmation "Confirm disk overwrite" ""
+if [[ "$disk_confirmation" != "yes" ]]; then
+  note "Aborted. No files were changed."
+  exit 1
+fi
 
 section "Creating host"
 target_dir="$repo_root/hosts/$host_name"
@@ -143,30 +226,34 @@ replace_line "$target_dir/default.nix" \
 
 replace_line "$target_dir/disko.nix" \
   '      device = "/dev/CHANGEME";' \
-  "      device = \"$disk_target\";"
+  "      device = \"$install_disk\";"
 
 replace_line "$target_dir/configuration.nix" \
-  '  system.stateVersion = "24.11";' \
-  "  system.stateVersion = \"$state_version\";"
+  '  preferences.locale.timeZone = "UTC";' \
+  "  preferences.locale.timeZone = \"$timezone\";"
 
-if [[ "$write_identity" == "yes" ]]; then
+replace_line "$target_dir/configuration.nix" \
+  '  console.keyMap = "us";' \
+  "  console.keyMap = \"$keyboard_layout\";"
+
+replace_line "$target_dir/configuration.nix" \
+  '  services.xserver.xkb.layout = "us";' \
+  "  services.xserver.xkb.layout = \"$keyboard_layout\";"
+
+replace_line "$target_dir/configuration.nix" \
+  '  preferences.user.name = "CHANGEME";' \
+  "  preferences.user.name = \"$user_name\";"
+
+if [[ -n "$full_name" ]]; then
   replace_line "$target_dir/configuration.nix" \
-    '  preferences.user.name' \
-    "  preferences.user.name               = \"$user_name\";"
+    '  # preferences.user.fullName' \
+    "  preferences.user.fullName = \"$full_name\";"
+fi
 
+if [[ -n "$email" ]]; then
   replace_line "$target_dir/configuration.nix" \
-    '  preferences.user.fullName' \
-    "  preferences.user.fullName           = \"$full_name\";"
-
-  replace_line "$target_dir/configuration.nix" \
-    '  preferences.user.email' \
-    "  preferences.user.email              = \"$email\";"
-
-  if [[ -n "$password_file" ]]; then
-    replace_line "$target_dir/configuration.nix" \
-      '  # preferences.user.hashedPasswordFile' \
-      "  preferences.user.hashedPasswordFile = \"$password_file\";"
-  fi
+    '  # preferences.user.email' \
+    "  preferences.user.email = \"$email\";"
 fi
 
 host_registered() {
@@ -192,15 +279,16 @@ host_registered \
   || die "failed to register ./$host_name in $hosts_file; add it manually"
 
 section "Done"
-note "Created:      hosts/$host_name"
-note "Registered:   ./$host_name in hosts/default.nix"
-note "Disk target:  $disk_target"
-note "State version: $state_version"
-note "No passwords, password hashes, keys, or other secrets were written."
-
-if [[ "$write_identity" != "yes" ]]; then
-  note "Identity values were left as CHANGEME in hosts/$host_name/configuration.nix."
-fi
+note "Created:       hosts/$host_name"
+note "Registered:    ./$host_name in hosts/default.nix"
+note "Hostname:      $host_name"
+note "Network name:  $network_hostname"
+note "Install disk:  $install_disk"
+note "Keyboard:      $keyboard_layout"
+note "Time zone:     $timezone"
+note "Password:      not written; configure a hash/password manually"
+[[ -n "$full_name" ]] || note "Git full name: skipped"
+[[ -n "$email" ]] || note "Git email:     skipped"
 
 cat <<EOF
 
@@ -208,13 +296,16 @@ Next steps:
   1. Generate or copy the hardware configuration:
        sudo nixos-generate-config --no-filesystems --show-hardware-config > hosts/$host_name/hardware.nix
 
-  2. Review hosts/$host_name/disko.nix before partitioning.
+  2. Review hosts/$host_name/disko.nix and confirm the disk target.
 
-  3. Validate and build:
+  3. Test the build on this machine (does not touch disks):
+       git add .
        nix flake check
-       nh os build .#$host_name
        nixos-rebuild build --flake .#$host_name
 
-  4. If this looks correct:
-       git add hosts/$host_name hosts/default.nix
+  4. Only after reviewing the disk and backing up data, install (DESTRUCTIVE):
+       sudo nix --extra-experimental-features 'nix-command flakes' \\
+         run github:nix-community/disko/latest -- \\
+         --mode disko ./hosts/$host_name/disko.nix
+       sudo nixos-install --flake .#$host_name
 EOF

@@ -10,13 +10,15 @@ in {
   boot.loader.efi.canTouchEfiVariables = true;
 
   # CHANGEME: set real values for this device, or override them locally.
-  preferences.user.name      = "CHANGEME";
-  preferences.user.fullName  = "CHANGEME";
-  preferences.user.email     = "CHANGEME@example.com";
+  preferences.user.name = "CHANGEME";
+  # preferences.user.fullName = "CHANGEME";
+  # preferences.user.email = "CHANGEME@example.com";
   # preferences.user.hashedPasswordFile = "/persistent/passwd";
 
-  # CHANGEME: adjust the locale for this device if needed.
-  # preferences.locale.timeZone      = "UTC";
+  console.keyMap = "us";
+  services.xserver.xkb.layout = "us";
+
+  preferences.locale.timeZone = "UTC";
   # preferences.locale.defaultLocale = "en_US.UTF-8";
 
   networking.hostName              = networkHostName;

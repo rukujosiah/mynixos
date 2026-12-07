@@ -74,10 +74,11 @@ cd mynixos
 ./scripts/new-host.sh
 ```
 
-The script prompts for a host name, network name, non-secret preferences, disk target,
-and state version. It copies `hosts/_template` to `hosts/<name>`, registers the host in
-`hosts/default.nix`, and prints the next commands. It never modifies
-`hosts/myMachine` and never writes passwords, hashes, keys, or other secrets.
+The script prompts for keyboard layout, time zone, username, optional Git full name and
+email, hostname, install disk, and a destructive overwrite confirmation. It copies
+`hosts/_template` to `hosts/<name>`, registers the host in `hosts/default.nix`, and
+prints the next commands. It never modifies `hosts/myMachine` and never writes
+passwords, hashes, keys, or other secrets.
 
 Validate the flake:
 
@@ -105,14 +106,19 @@ Install or switch only after reviewing the generated hardware and disk configura
 
 The script:
 
-1. Refuses to overwrite `hosts/myMachine`, `hosts/_template`, or an existing host.
-2. Copies `hosts/_template` to `hosts/<name>`.
-3. Replaces host, network, disk, and state-version placeholders.
-4. Optionally writes non-secret identity/preferences values.
-5. Registers `./<name>` in `hosts/default.nix` if it is missing.
-6. Reminds you to generate `hardware.nix` and prints validation/build commands.
+1. Prompts for keyboard layout, time zone, username, optional Git full name/email,
+   hostname, and install disk.
+2. Warns that the selected disk will be overwritten with no recovery, requires
+   explicit `yes`, and aborts without changes otherwise.
+3. Refuses to overwrite `hosts/myMachine`, `hosts/_template`, or an existing host.
+4. Copies `hosts/_template` to `hosts/<name>`.
+5. Replaces keyboard, time zone, host/network, disk, and username placeholders.
+6. Writes Git full name/email only if provided.
+7. Registers `./<name>` in `hosts/default.nix` if it is missing.
+8. Reminds you to generate `hardware.nix` and prints validation/build commands.
 
-If you leave identity fields at `CHANGEME`, fill them in manually before building.
+If you skip Git full name or email, the preference module defaults apply; set them later
+if needed.
 
 ### Manual host creation
 
